@@ -1,0 +1,126 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>Draw Kingdoms</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #5da9e9; font-family: sans-serif; user-select: none; }
+  canvas { display: block; cursor: crosshair; image-rendering: pixelated; image-rendering: crisp-edges; }
+  #ui { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+        background: rgba(20, 25, 35, 0.92); color: #fff; padding: 8px 18px; border-radius: 30px;
+        display: flex; align-items: center; gap: 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }
+  #colorPicker { width: 34px; height: 34px; border: none; border-radius: 50%; cursor: pointer; background: none; padding: 0; }
+  #colorPicker::-webkit-color-swatch { border-radius: 50%; border: 2px solid #fff; }
+  .tool, .act { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #fff;
+          padding: 6px 12px; border-radius: 16px; cursor: pointer; font-size: 13px; transition: 0.15s; }
+  .tool:hover, .act:hover { background: rgba(255,255,255,0.18); }
+  .tool.active { background: #5da9e9; color: #0f172a; font-weight: bold; border-color: #5da9e9; }
+  input[type=range] { width: 95px; accent-color: #5da9e9; cursor: pointer; }
+</style></head><body><canvas id="map"></canvas>
+<div id="ui">
+  <input type="color" id="colorPicker" value="#e63946">
+  <button class="tool active" data-tool="brush" id="btn-brush">🖌 Кисть</button>
+  <button class="tool" data-tool="fill" id="btn-fill">🪣 Заливка</button>
+  <button class="tool" data-tool="pick" id="btn-pick">💉 Пипетка</button>
+  <button class="act" id="btn-undo" title="Ctrl+Z">↩</button>
+  <button class="act" id="btn-redo" title="Ctrl+Y">↪</button>
+  <label id="sizeBox">Кисть: <input type="range" id="brushSize" min="1" max="20" value="4"> <span id="bVal">4</span></label>
+</div><script src="d3.min.js"></script><script src="topojson.min.js"></script><script>const view = document.getElementById('map'), vctx = view.getContext('2d'), W = 4000, H = 2000;
+const landC = document.createElement('canvas'); landC.width = W; landC.height = H; const lctx = landC.getContext('2d');
+const landMask = new Uint8Array(W * H), vis = new Uint8Array(W * H), stack = new Int32Array(W * H);
+let imgData = null, tool = 'brush', cam = { x: W / 2, y: H / 2, z: 0.45 }, keys = {}, painting = false, panning = false, lastM = { x: 0, y: 0 };
+const undoStack = [], redoStack = [], MAX_HIST = 25;
+function saveState() {
+  if (!imgData) return;
+  undoStack.push(new Uint8ClampedArray(imgData.data));
+  if (undoStack.length > MAX_HIST) undoStack.shift();
+  redoStack.length = 0;
+}
+function undo() {
+  if (!undoStack.length || !imgData) return;
+  redoStack.push(new Uint8ClampedArray(imgData.data));
+  imgData.data.set(undoStack.pop()); lctx.putImageData(imgData, 0, 0);
+}
+function redo() {
+  if (!redoStack.length || !imgData) return;
+  undoStack.push(new Uint8ClampedArray(imgData.data));
+  imgData.data.set(redoStack.pop()); lctx.putImageData(imgData, 0, 0);
+}
+document.getElementById('btn-undo').onclick = undo; document.getElementById('btn-redo').onclick = redo;
+const colorIn = document.getElementById('colorPicker'), sizeIn = document.getElementById('brushSize');
+sizeIn.oninput = () => document.getElementById('bVal').textContent = sizeIn.value;
+function setTool(t) { tool = t; document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t)); }
+document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+const hexToRgb = h => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
+const rgbToHex = (r,g,b) => '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('');
+function floodFill(sx, sy) {
+  if (!imgData || sx < 0 || sy < 0 || sx >= W || sy >= H || !landMask[sy * W + sx]) return;
+  const d = imgData.data, sIdx = (sy * W + sx) * 4, tr = d[sIdx], tg = d[sIdx+1], tb = d[sIdx+2], [nr, ng, nb] = hexToRgb(colorIn.value);
+  if (tr === nr && tg === ng && tb === nb) return;
+  saveState(); vis.fill(0); let top = 0; stack[top++] = sy * W + sx; vis[sy * W + sx] = 1;
+  while (top > 0) {
+    const p = stack[--top], x = p % W, y = (p - x) / W, i = p * 4;
+    d[i] = nr; d[i+1] = ng; d[i+2] = nb;
+    if (x > 0 && !vis[p-1] && landMask[p-1] && d[i-4]===tr && d[i-3]===tg && d[i-2]===tb) { vis[p-1]=1; stack[top++]=p-1; }
+    if (x < W-1 && !vis[p+1] && landMask[p+1] && d[i+4]===tr && d[i+5]===tg && d[i+6]===tb) { vis[p+1]=1; stack[top++]=p+1; }
+    if (y > 0 && !vis[p-W] && landMask[p-W] && d[i-W*4]===tr && d[i-W*4+1]===tg && d[i-W*4+2]===tb) { vis[p-W]=1; stack[top++]=p-W; }
+    if (y < H-1 && !vis[p+W] && landMask[p+W] && d[i+W*4]===tr && d[i+W*4+1]===tg && d[i+W*4+2]===tb) { vis[p+W]=1; stack[top++]=p+W; }
+  }
+  lctx.putImageData(imgData, 0, 0);
+}const resize = () => { view.width = innerWidth; view.height = innerHeight; vctx.imageSmoothingEnabled = false; }; window.onresize = resize; resize();
+const proj = d3.geoNaturalEarth1().scale(720).translate([W / 2, H / 2]), pathGen = d3.geoPath(proj);
+Promise.all([d3.json('land.json'), d3.json('rivers.json'), d3.json('lakes.json')]).then(([land, rivers, lakes]) => {
+  const geo = topojson.feature(land, land.objects.land);
+  lctx.fillStyle = '#5da9e9'; lctx.fillRect(0, 0, W, H); lctx.beginPath(); pathGen.context(lctx)(geo); lctx.fillStyle = '#ffffff'; lctx.fill();
+  lctx.strokeStyle = '#5da9e9'; lctx.lineWidth = 1.4; lctx.beginPath(); pathGen.context(lctx)(rivers); lctx.stroke();
+  lctx.fillStyle = '#5da9e9'; lctx.beginPath(); pathGen.context(lctx)(lakes); lctx.fill();
+  imgData = lctx.getImageData(0, 0, W, H);
+  for (let i = 0, p = 0; i < imgData.data.length; i += 4, p++) {
+    const isLand = imgData.data[i] > 200 ? 1 : 0; landMask[p] = isLand;
+    imgData.data[i] = isLand ? 255 : 93; imgData.data[i+1] = isLand ? 255 : 169; imgData.data[i+2] = isLand ? 255 : 233; imgData.data[i+3] = 255;
+  }
+  lctx.putImageData(imgData, 0, 0);
+});
+function stamp(cx, cy, r, rgb) {
+  const r2 = (r - 0.5) * (r - 0.5), minX = Math.max(0, Math.floor(cx - r)), maxX = Math.min(W - 1, Math.ceil(cx + r));
+  const minY = Math.max(0, Math.floor(cy - r)), maxY = Math.min(H - 1, Math.ceil(cy + r)), d = imgData.data;
+  for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) if ((x - cx)**2 + (y - cy)**2 <= r2 && landMask[y * W + x]) {
+    const idx = (y * W + x) * 4; d[idx] = rgb[0]; d[idx+1] = rgb[1]; d[idx+2] = rgb[2];
+  }
+}
+function paint(x1, y1, x2, y2) {
+  if (!imgData) return; const rgb = hexToRgb(colorIn.value), r = +sizeIn.value / 2, steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1)));
+  for (let i = 0; i <= steps; i++) stamp(Math.floor(x1 + (x2 - x1) * i / steps), Math.floor(y1 + (y2 - y1) * i / steps), r, rgb);
+  lctx.putImageData(imgData, 0, 0);
+}
+const toW = (sx, sy) => ({ x: Math.floor((sx - view.width / 2) / cam.z + cam.x), y: Math.floor((sy - view.height / 2) / cam.z + cam.y) });
+view.onmousedown = e => {
+  lastM = { x: e.clientX, y: e.clientY };
+  if (e.button !== 0 || keys.Space) { panning = true; view.style.cursor = 'grabbing'; return; }
+  const w = toW(e.clientX, e.clientY);
+  if (tool === 'brush') { saveState(); painting = true; paint(w.x, w.y, w.x, w.y); }
+  else if (tool === 'fill') floodFill(w.x, w.y);
+  else if (tool === 'pick' && imgData && w.x >= 0 && w.y >= 0 && w.x < W && w.y < H && landMask[w.y * W + w.x]) {
+    const i = (w.y * W + w.x) * 4; colorIn.value = rgbToHex(imgData.data[i], imgData.data[i+1], imgData.data[i+2]); setTool('brush');
+  }
+};
+window.onmouseup = () => { painting = false; panning = false; view.style.cursor = keys.Space ? 'grab' : 'crosshair'; };
+view.onmousemove = e => {
+  if (panning) { cam.x -= (e.clientX - lastM.x) / cam.z; cam.y -= (e.clientY - lastM.y) / cam.z; }
+  if (painting && tool === 'brush') { const a = toW(lastM.x, lastM.y), b = toW(e.clientX, e.clientY); paint(a.x, a.y, b.x, b.y); }
+  lastM = { x: e.clientX, y: e.clientY };
+};
+view.onwheel = e => { e.preventDefault(); cam.z = Math.min(35, Math.max(0.2, cam.z * (e.deltaY < 0 ? 1.2 : 0.83))); };
+window.onkeydown = e => {
+  if (e.code === 'Space') { e.preventDefault(); if (!panning) view.style.cursor = 'grab'; }
+  keys[e.code] = true;
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') { e.preventDefault(); redo(); }
+  else if (!e.ctrlKey && !e.metaKey) { if (e.code === 'KeyB') setTool('brush'); if (e.code === 'KeyF') setTool('fill'); if (e.code === 'KeyP') setTool('pick'); }
+};
+window.onkeyup = e => { keys[e.code] = false; if (e.code === 'Space' && !panning) view.style.cursor = 'crosshair'; };
+(function loop() {
+  const sp = 14 / cam.z;
+  if (keys.KeyW || keys.ArrowUp) cam.y -= sp; if (keys.KeyS || keys.ArrowDown) cam.y += sp;
+  if (keys.KeyA || keys.ArrowLeft) cam.x -= sp; if (keys.KeyD || keys.ArrowRight) cam.x += sp;
+  cam.x = Math.max(-600, Math.min(W + 600, cam.x)); cam.y = Math.max(-400, Math.min(H + 400, cam.y));
+  vctx.imageSmoothingEnabled = false; vctx.fillStyle = '#5da9e9'; vctx.fillRect(0, 0, view.width, view.height);
+  vctx.save(); vctx.translate(view.width / 2, view.height / 2); vctx.scale(cam.z, cam.z); vctx.translate(-cam.x, -cam.y);
+  vctx.drawImage(landC, 0, 0); vctx.restore(); requestAnimationFrame(loop);
+})();</script></body></html>
